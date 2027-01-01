@@ -1,0 +1,13 @@
+{
+  "mounts": [".venv"],
+  "setup": "uv sync --frozen --no-install-project --group dev --python 3.13",
+  "scope": ["**", "!*.md", "!docs/**", "!imgs/**", "!assets/**"],
+  "tasks": {
+    "types": ".venv/bin/python -m mypy -p rich --no-incremental",
+    "format": ".venv/bin/python -m black --check .",
+    "test": {
+      "run": ".venv/bin/python -m pytest -q -p no:cacheprovider -k 'not (test_traceback and test_handler)' {files}",
+      "split": {"files": ["tests/test_*.py"], "buckets": 8}
+    }
+  }
+}

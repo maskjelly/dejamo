@@ -163,7 +163,7 @@ A task does not inherit the environment dejamo was started with. It receives exa
 | `DEJAMO` | `1` |
 | `DEJAMO_TASK` | The instance name, such as `test` or `test[2/8]`. |
 | `PWD` | The working directory. |
-| built-in pass list | Each of these that is set: `COREPACK_HOME`, `PNPM_HOME`, `BUN_INSTALL`, `VOLTA_HOME`, `NVM_DIR`, `NVM_BIN`, `FNM_DIR`, `FNM_MULTISHELL_PATH`, `ASDF_DIR`, `ASDF_DATA_DIR`, `MISE_DATA_DIR`, `RUSTUP_HOME`, `CARGO_HOME`, `GOROOT`, `GOPATH`, `GOMODCACHE`, `JAVA_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, `USER`, `LOGNAME`. |
+| built-in pass list | Each of these that is set: `COREPACK_HOME`, `PNPM_HOME`, `BUN_INSTALL`, `VOLTA_HOME`, `NVM_DIR`, `NVM_BIN`, `FNM_DIR`, `FNM_MULTISHELL_PATH`, `ASDF_DIR`, `ASDF_DATA_DIR`, `MISE_DATA_DIR`, `RUSTUP_HOME`, `CARGO_HOME`, `GOROOT`, `GOPATH`, `GOMODCACHE`, `JAVA_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR`, `PIP_CACHE_DIR`, `USER`, `LOGNAME`. |
 | `passEnv` | Each listed variable that is set. |
 | `env` | Each variable in the top-level `env` list and the task's `env` list that is set. |
 
@@ -292,6 +292,10 @@ The built-in setup files are:
 **/.yarnrc  **/.yarnrc.yml  **/bunfig.toml  **/.pnpmfile.cjs  **/.node-version
 **/.nvmrc  **/.tool-versions  patches/**  .yarn/patches/**  .yarn/plugins/**
 .yarn/releases/**  **/go.mod  **/go.sum  go.work  go.work.sum
+**/pyproject.toml  **/uv.lock  **/poetry.lock  **/pdm.lock  **/requirements*.txt
+**/constraints*.txt  **/Pipfile  **/Pipfile.lock  **/.python-version
+**/Cargo.toml  **/Cargo.lock  **/rust-toolchain.toml  **/rust-toolchain
+**/Gemfile  **/Gemfile.lock  **/.ruby-version  **/composer.json  **/composer.lock
 ```
 
 **The setup key.** Every task's key includes the setup command line, the path, mode and content id of every setup file, and the [programs](#programs) the setup command names. A change to the command, to any setup file or to one of those programs therefore makes every result stop applying. `setup.env` and `setup.timeout` are not part of the key.
@@ -357,14 +361,14 @@ Runs the task's command once per group of files instead of once. Each group is i
 | Field | Type | Default | Summary |
 |---|---|---|---|
 | `files` | list of patterns | required | The files to divide. Only files that are also in the task's scope count. |
-| `by` | string | `"bucket"` | `"bucket"` to hash files into a fixed number of groups, `"file"` for one instance per file. |
-| `buckets` | integer | none | Number of groups. Required, and above 0, when `by` is `"bucket"`. Ignored with `"file"`. |
+| `by` | string | `"bucket"` | `"bucket"` to hash files into a fixed number of groups, `"file"` for one instance per file, `"dir"` for one instance per directory that holds a matching file. |
+| `buckets` | integer | none | Number of groups. Required, and above 0, when `by` is `"bucket"`. Not allowed with `"file"`. Optional with `"dir"`: it then hashes directories, not files, into that many groups. |
 
 A file's bucket depends only on its path, so adding a file never moves another file to another bucket. Buckets that receive no files produce no instance. A split task whose patterns match no file produces no instance at all.
 
 **`{files}`.** The group's files are put into the command, shell-quoted and separated by spaces. If the command contains `{files}`, that text is replaced. Otherwise the files are appended to the end of the command. Paths are relative to the task's `cwd`. A path that would start with `-` is written as `./-…`, so that it is never read as an option. Using `{files}` in a task without `split` is an error when dejamo expands the task.
 
-Instance names are `task[i/n]` for buckets and `task[path]` for files. With this configuration:
+Instance names are `task[i/n]` for buckets, `task[path]` for files and `task[dir]` for directories. With this configuration:
 
 ```json
 {
@@ -386,9 +390,22 @@ unit[2/3] | cat tests/-odd.test tests/t3.test
 unit[3/3] | cat tests/t4.test
 ```
 
+**By directory.** With `by: "dir"`, `{files}` becomes the group's directories instead of its files, written `./pkg` (or `.` for the task's `cwd`), so that tools which take packages get them: `go test {files}` runs `go test ./internal/a ./internal/b`. Without `buckets` each directory is an instance; with `buckets` directories are hashed by path into that many groups, and a directory is never split between two groups. For a Go module with hundreds of packages, a few groups run much faster than one instance per package, because each `go` process loads the packages it is given once:
+
+```json
+{
+  "tasks": {
+    "go": {
+      "run": "go vet {files} && go test {files}",
+      "split": {"files": ["**/*.go"], "by": "dir", "buckets": 14}
+    }
+  }
+}
+```
+
 On the command line you select a split task by its task name (`dejamo run unit`), which selects all its instances, or one instance by its instance name, quoted for the shell (`dejamo run 'unit[2/3]'`).
 
-`buckets` with `by: "file"` is an error. A split task whose patterns match no file gives a note when it is selected:
+`buckets` with `by: "file"` is an error, and so is a negative `buckets` with `by: "dir"`. A split task whose patterns match no file gives a note when it is selected:
 
 ```
 note: task "a" has nothing to run: its split matches no file
@@ -604,9 +621,10 @@ dejamo checks the file before it does anything else. All errors end the command 
 | Cycle | `dejamo: dejamo.json: tasks need each other in a cycle through "a"` |
 | `split` without size | `dejamo: dejamo.json: task "a": split needs buckets > 0 or by: "file"` |
 | `split` without files | `dejamo: dejamo.json: task "a": split needs files` |
-| Bad `split.by` | `dejamo: dejamo.json: task "a": split.by must be "bucket" or "file"` |
+| Bad `split.by` | `dejamo: dejamo.json: task "a": split.by must be "bucket", "file" or "dir"` |
 | `{files}` without split | `dejamo: dejamo.json: task "a" uses {files} without split` |
 | `buckets` with `by: "file"` | `dejamo: dejamo.json: task "a": split.buckets has no meaning with by: "file"` |
+| Negative `buckets` with `by: "dir"` | `dejamo: dejamo.json: task "a": split.buckets must not be negative` |
 | Bad `cpus` | `dejamo: dejamo.json: task "a": cpus must be a number of job slots, or -1 for all of them` |
 | Bad `inputs` | `dejamo: dejamo.json: task "a": inputs must be "observed" or "scope"` |
 | Bad `existence` | `dejamo: dejamo.json: existence must be "ancestors", "listed" or "scope"` |

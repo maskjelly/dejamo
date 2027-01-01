@@ -23,6 +23,9 @@ First public version of the source. No release has been published yet.
 - Stores: the local store, `git:REMOTE` (a ref in the repository) and `dir:PATH`.
 - Checks start in the order of how long each took last time, longest first.
 - A run's directories are removed in the background, by a process that stops while another run is active.
+- `split.by: "dir"`: one instance per directory, or directories hashed into `buckets` groups, with `{files}` naming the directories. Suited to tools that take packages, such as `go test`.
+- Built-in setup files for Python, Rust, Ruby and PHP lockfiles and manifests, and `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR` and `PIP_CACHE_DIR` in the built-in pass list.
+- On XFS, Btrfs and overlayfs a file can be copied without its access time moving. Without the `ns` sandbox, whose filter refuses such copies, dejamo detects these disks and keys every check on its whole scope, and `dejamo doctor` says what to change. In containers, `dejamo doctor` names the options the sandbox needs.
 - Sharding with `plan --shards` and `run --shard`, and `--expect-tools` to stop jobs whose programs differ from the plan.
 - Packed dependency environments with `--env-cache`.
 - A reusable GitHub Actions workflow, `.github/workflows/dejamo.yml`, with `plan`, `run` and `gate` jobs, and an example calling workflow.

@@ -9,6 +9,8 @@ These scripts produce the numbers in [docs/benchmarks.md](../docs/benchmarks.md)
 | `edits.py` | Edits one file at a time and reports what `dejamo run` runs and how long it takes. |
 | `plain.py` | Runs the same commands without dejamo, as the baseline. |
 | `nx.py` | Makes the same edits as `edits.py` and reports what the repository's own Nx cache runs. |
+| `repo.py` | Makes a list of edits in any repository that has a `dejamo.json`, and reports what `dejamo run` runs next to another command given the same edits. |
+| `repos/` | The `dejamo.json` and the edit lists used for the GitHub CLI and Rich. |
 | `scale.sh` | Times a first and a second run on generated repositories of growing size. |
 | `gen.mjs` | Generates a synthetic TypeScript monorepo, for experiments of your own. |
 | `lifecycle.md` | Results and instructions for the walk through a change's whole life. |
@@ -82,6 +84,33 @@ python3 "$OLDPWD/bench/nx.py" /tmp/dejamo-bench/nx test:oxlint,test:lib,test:typ
 ```
 
 `nx.py` turns the Nx cloud and the Nx daemon off itself. The Nx targets are the repository's own and are not the same commands as the dejamo checks: see [docs/benchmarks.md](../docs/benchmarks.md#compared-with-the-repositorys-own-nx-cache).
+
+## Other repositories
+
+The Go and Python numbers come from `repo.py`, with the configurations in `repos/`. For the GitHub CLI (needs Go; the repository downloads its own toolchain version):
+
+```sh
+git clone https://github.com/cli/cli /tmp/dejamo-bench/gh
+cd /tmp/dejamo-bench/gh && git checkout fea3a83c6647560cbab9245ac8c3056a7c78e646 && cd "$OLDPWD"
+cp bench/repos/github-cli/dejamo.json /tmp/dejamo-bench/gh/
+"$DEJAMO" run -C /tmp/dejamo-bench/gh          # the first run: setup and every group
+python3 bench/repo.py "$DEJAMO" /tmp/dejamo-bench/gh bench/repos/github-cli/edits.json \
+  --compare "GOFLAGS=-trimpath go vet ./... && GOFLAGS=-trimpath go test ./..."
+```
+
+For Rich (needs `uv`):
+
+```sh
+git clone https://github.com/Textualize/rich /tmp/dejamo-bench/rich
+cd /tmp/dejamo-bench/rich && git checkout 7d1483398facc2a90e7dd247cf5a355980fb2d97 \
+  && uv sync --frozen --group dev --python 3.13 && cd "$OLDPWD"
+cp bench/repos/rich/dejamo.json /tmp/dejamo-bench/rich/
+P=.venv/bin/python
+python3 bench/repo.py "$DEJAMO" /tmp/dejamo-bench/rich bench/repos/rich/edits.json --runs 3 --compare \
+  "$P -m mypy -p rich --no-incremental >/dev/null & a=\$!; $P -m black --check . 2>/dev/null & b=\$!; $P -m pytest -q -p no:cacheprovider -k 'not (test_traceback and test_handler)' tests >/dev/null; t=\$?; wait \$a && wait \$b && exit \$t"
+```
+
+`repo.py` warms both sides with one run first, so the comparison starts from a warm cache on both sides. To measure your own repository, write a `dejamo.json` and an edit list like those in `repos/`.
 
 ## Scale
 

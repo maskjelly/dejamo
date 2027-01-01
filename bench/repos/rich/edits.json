@@ -1,0 +1,8 @@
+[
+  {"label": "nothing changed"},
+  {"label": "a documentation file", "path": "docs/source/introduction.rst"},
+  {"label": "one test file", "path": "tests/test_table.py"},
+  {"label": "one module few others import", "path": "rich/tree.py"},
+  {"label": "a module almost everything imports", "path": "rich/segment.py"},
+  {"label": "a new file beside the tests", "path": "tests/notes-{token}.txt", "new": true}
+]

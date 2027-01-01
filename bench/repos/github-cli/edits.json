@@ -1,0 +1,8 @@
+[
+  {"label": "nothing changed"},
+  {"label": "a documentation file", "path": "docs/command-line-syntax.md"},
+  {"label": "one test file", "path": "pkg/cmd/pr/create/create_test.go"},
+  {"label": "one command's source file", "path": "pkg/cmd/issue/list/list.go"},
+  {"label": "a package 213 packages import", "path": "pkg/iostreams/iostreams.go"},
+  {"label": "a new file beside a package's sources", "path": "pkg/cmd/issue/list/notes-{token}.txt", "new": true}
+]

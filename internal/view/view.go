@@ -402,9 +402,20 @@ func TrackerWorks(dir string) bool {
 	return trackerOK
 }
 
+// CopiesHideReads reports whether, on the filesystem holding dir, a task can
+// copy a file without its access time moving, through copy_file_range(2) or
+// a clone. Where it can, reads are tracked only when something stops those
+// calls: the Linux sandbox's system call filter does.
+func CopiesHideReads(dir string) bool {
+	copiesOnce.Do(func() { copiesHidden = copiesHideReads(dir) })
+	return copiesHidden
+}
+
 var (
-	trackerOnce sync.Once
-	trackerOK   bool
+	trackerOnce  sync.Once
+	trackerOK    bool
+	copiesOnce   sync.Once
+	copiesHidden bool
 )
 
 func probeTracker(dir string) bool {

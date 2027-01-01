@@ -1,0 +1,26 @@
+{
+  "mounts": [
+    ".gomodcache",
+    ".gocache"
+  ],
+  "setup": "export GOMODCACHE=$PWD/.gomodcache GOCACHE=$PWD/.gocache GOFLAGS=-modcacherw; go mod download && go build -trimpath std",
+  "scope": [
+    "**",
+    "!*.md",
+    "!docs/**"
+  ],
+  "tasks": {
+    "go": {
+      "run": "export GOMODCACHE=$PWD/.gomodcache GOCACHE=$PWD/.gocache GOFLAGS='-mod=mod -trimpath' GOPROXY=off; go vet {files} && go test {files}",
+      "split": {
+        "files": [
+          "**/*.go",
+          "!.github/**",
+          "!script/**"
+        ],
+        "by": "dir",
+        "buckets": 14
+      }
+    }
+  }
+}

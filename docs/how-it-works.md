@@ -154,7 +154,7 @@ The manifest lists every file the check read, with its mode and id.
 
 A result can also depend on which files *exist*. A new file next to one that was read can shadow a module, and a tool that walks up the directory tree can find a new configuration file. dejamo sees a file being read and a directory being listed. It does not see a check asking for a name that is not there. So the manifest also holds a hash of the list of entries of certain directories, chosen by [`existence`](configuration.md#existence). By default these are every directory that contains a file the check read, every directory above those up to the root, the working directory and the directories above it, and the directories the check listed together with the directories above them. When a file is added, removed or renamed in one of them, the result stops applying.
 
-With `inputs: "scope"`, or on a file system that does not record access times, the manifest lists every file in the check's scope instead.
+With `inputs: "scope"`, or on a file system that does not record access times, the manifest lists every file in the check's scope instead. The same happens without `ns` isolation on a file system where those calls can copy a file without moving its access time (XFS, Btrfs, overlayfs): dejamo tests for this when a run starts. See [machines.md](machines.md#why-some-disks-hide-reads).
 
 ### 11. Sign and store
 
@@ -238,7 +238,7 @@ A later job uses an archive only when its SHA-256 is the one a record trusted at
 
 ## Design choices
 
-**Why access times, and not tracing.** System call tracing (`ptrace`), a user-space file system (FUSE) or kernel probes (eBPF) can also show what a process reads. Each needs privileges that a CI job or a laptop may not have, each works on only one operating system, and tracing slows every file operation of the check. Access times are kept by the file system itself, need no privileges and work the same on Linux and macOS. They only say "read at least once", which is all a manifest needs. The price is the care described in step 9, and the known gap on APFS described in [limits.md](limits.md).
+**Why access times, and not tracing.** System call tracing (`ptrace`), a user-space file system (FUSE) or kernel probes (eBPF) can also show what a process reads. Each needs privileges that a CI job or a laptop may not have, each works on only one operating system, and tracing slows every file operation of the check. Access times are kept by the file system itself, need no privileges and work the same on Linux and macOS. They only say "read at least once", which is all a manifest needs. The price is the care described in step 9, and the known gap on APFS described in [limits.md](limits.md#files-copied-by-cloning-on-macos).
 
 **Why a private copy for each check.** It gives three things at once. The check sees frozen content. Its reads can be told apart from every other check's reads, because nobody else touches its files. And a file outside its scope does not exist for it, which turns an undeclared dependency into a visible failure instead of a silent one.
 

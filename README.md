@@ -77,6 +77,16 @@ The repository's own Nx cache, given the same edits on the same machine, skips t
 
 The first run on a machine also installs the dependencies into dejamo's own environment. Here that run took 143 seconds, 125 of them in `pnpm install`.
 
+Two more repositories, same machine, same method:
+
+| What changed | GitHub CLI (Go, 331 packages in 14 groups) | Go's own cache | Rich (Python, 10 checks) | The same commands, no cache |
+|---|---|---|---|---|
+| Nothing, or a documentation file | 0 ran, 0.1 s | 4.2 to 4.8 s | 0 ran, 0.09 s | 3.6 s |
+| One test file | 5 of 14, 17.4 s | 5.3 s | 2 of 10, 1.0 s | 3.7 s |
+| A file almost everything imports | 14 of 14, 33.2 s | 5.1 s | 10 of 10, 2.9 s | 3.7 s |
+
+**For Go on one machine, use Go's cache:** it knows each package's test result, and dejamo re-runs whole groups of packages. dejamo's part there is answering "nothing relevant changed" at once and sharing results across machines and CI stages. For Rich, dejamo was faster in every case, because its split test groups run in parallel. Details: [docs/benchmarks.md](docs/benchmarks.md#go-the-github-cli).
+
 A second measurement follows one change through its whole life: a developer's machine, the pull request, the merge queue twice (the second time after the default branch moved), and the default branch after the merge. In that scripted scenario with six checks, dejamo executed 8 checks where running every check at every stage executes 30.
 
 How these numbers were taken, the raw results and how to repeat them: [docs/benchmarks.md](docs/benchmarks.md).
@@ -181,6 +191,7 @@ dejamo skips a check when it can show that nothing the check read has changed. T
 - **Checks do not share files.** Each check runs in its own copy, so a test cannot use the output of a separate build check. Build and test in one command.
 - **Results travel between machines only where the platform and the programs are the same.** A result from a Linux runner is not reused on a Mac unless the check is marked `portable`.
 - **A new file re-runs every check that read anything in its directory or below it**, because a new file can change what a tool finds. A new file at the repository root re-runs every check.
+- **Some disks hide reads.** On XFS, Btrfs and Docker's overlayfs a file can be copied without being seen as read. Without the Linux sandbox dejamo then keys every check on its whole scope. [docs/machines.md](docs/machines.md) says how to set up VMs and containers.
 - **macOS has no sandbox.** Reads are tracked there, but a check is not prevented from reaching outside its copy. With the default policy, results made on macOS never count in the pull request, the merge queue or on the default branch.
 - **Git submodules, and files produced by git filter drivers such as Git LFS, are not supported yet.**
 
@@ -190,7 +201,7 @@ The complete list, with what happens in each case and what to do about it: [docs
 
 | | |
 |---|---|
-| Unit tests | 370 tests in 12 packages, all passing on Ubuntu 24.04, on arm64 and on x64. The 342 that are not Linux-only also pass on macOS (arm64, APFS) |
+| Unit tests | 372 tests in 12 packages, all passing on Ubuntu 24.04, on arm64 and on x64. The 344 that are not Linux-only also pass on macOS (arm64, APFS) |
 | End-to-end tests | 28 tests that drive the built binary, including a change's whole life against a stand-in for GitHub's token service, and attempts to forge, replay and mislabel results |
 | Sandbox | Tested on Linux with user namespaces, on arm64 and on x64. This repository's CI runs the sandbox tests on both and fails if they are skipped |
 | GitHub Actions workflow | The reusable workflow is checked with actionlint. **It has not run on GitHub yet.** This repository's own CI, which tests dejamo and does not use it, does run there. [docs/github-actions.md](docs/github-actions.md#not-yet-confirmed-on-github) lists every assumption that the first real run has to confirm |
@@ -201,7 +212,7 @@ The complete list, with what happens in each case and what to do about it: [docs
 - Linux or macOS, amd64 or arm64.
 - git. Tested with 2.43 and 2.54.
 - For results that count in CI: Linux with unprivileged user namespaces. `dejamo doctor` says whether a machine has them.
-- A file system that records access times. On one that does not, dejamo still works, but every result depends on all the files its check can see.
+- A file system that records access times. On one that does not, dejamo still works, but every result depends on all the files its check can see. See [docs/machines.md](docs/machines.md) for VMs, containers and CI machines.
 - Optional: `zstd`, to pack and unpack dependency environments in CI.
 
 ## Documentation
@@ -213,6 +224,7 @@ The complete list, with what happens in each case and what to do about it: [docs
 | [Command line](docs/cli.md) | Every command, flag, exit code and output format |
 | [GitHub Actions](docs/github-actions.md) | Using the reusable workflow |
 | [Trust model](docs/trust-model.md) | Whose results count, and why |
+| [Machines, VMs and containers](docs/machines.md) | Which disks and container settings let dejamo see reads and sandbox checks |
 | [Limits](docs/limits.md) | What dejamo does not see or does not do |
 | [Benchmarks](docs/benchmarks.md) | The measurements and how to repeat them |
 | [Releasing](docs/releasing.md) | How releases are built and verified |

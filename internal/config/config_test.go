@@ -65,7 +65,7 @@ func TestParseErrors(t *testing.T) {
 		{"split bad files glob", `{"tasks":{"a":{"run":"x","split":{"files":["[z"],"buckets":2}}}}`, "split.files"},
 		{"bucket without buckets", `{"tasks":{"a":{"run":"x","split":{"files":["**"]}}}}`, "buckets"},
 		{"bucket explicit without buckets", `{"tasks":{"a":{"run":"x","split":{"files":["**"],"by":"bucket"}}}}`, "buckets"},
-		{"unknown split.by", `{"tasks":{"a":{"run":"x","split":{"files":["**"],"by":"dir"}}}}`, "split.by"},
+		{"unknown split.by", `{"tasks":{"a":{"run":"x","split":{"files":["**"],"by":"folder"}}}}`, "split.by"},
 		{"unknown split field", `{"tasks":{"a":{"run":"x","split":{"files":["**"],"by":"file","bogus":1}}}}`, "bogus"},
 		{"needs unknown", `{"tasks":{"a":{"run":"x","needs":["zz"]}}}`, "unknown task"},
 		{"needs self", `{"tasks":{"a":{"run":"x","needs":["a"]}}}`, "itself"},
@@ -428,6 +428,70 @@ func TestInstancesSplitByFile(t *testing.T) {
 	f = mustParse(t, `{"tasks":{"t":{"run":"x","split":{"files":["**"],"buckets":2}}}}`)
 	if f.Tasks["t"].Split.By != "bucket" {
 		t.Errorf("default By = %q", f.Tasks["t"].Split.By)
+	}
+}
+
+func TestInstancesSplitByDir(t *testing.T) {
+	f := mustParse(t, `{"tasks":{"test":{"run":"go test {files}","split":{"files":["**/*.go"],"by":"dir"}}}}`)
+	paths := []string{"b/y.go", "b/y_test.go", "main.go", "pkg/a/x.go", "pkg/a/z.go", "pkg/-odd/o.go", "README.md"}
+	insts, err := f.Instances([]string{"test"}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	var names []string
+	for _, in := range insts {
+		names = append(names, in.Name)
+		got[in.Name] = in.Run
+	}
+	want := []string{"test[.]", "test[b]", "test[pkg/-odd]", "test[pkg/a]"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("names = %v, want %v", names, want)
+	}
+	for name, run := range map[string]string{
+		"test[.]": "go test .", "test[b]": "go test ./b", "test[pkg/a]": "go test ./pkg/a", "test[pkg/-odd]": "go test ./pkg/-odd",
+	} {
+		if got[name] != run {
+			t.Errorf("%s runs %q, want %q", name, got[name], run)
+		}
+	}
+	if n := len(insts[1].Files); n != 2 {
+		t.Errorf("test[b] has %d files, want 2", n)
+	}
+
+	// Paths are relative to cwd, and the cwd itself is ".".
+	f = mustParse(t, `{"tasks":{"test":{"run":"go test","cwd":"mod","split":{"files":["mod/**/*.go"],"by":"dir"}}}}`)
+	insts, err = f.Instances([]string{"test"}, []string{"mod/a.go", "mod/sub/b.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(insts) != 2 || insts[0].Run != "go test ." || insts[1].Run != "go test ./sub" {
+		t.Errorf("with cwd: %+v", insts)
+	}
+
+	// With buckets, each group runs once for all its directories.
+	f = mustParse(t, `{"tasks":{"test":{"run":"go test","split":{"files":["**/*.go"],"by":"dir","buckets":2}}}}`)
+	insts, err = f.Instances([]string{"test"}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, in := range insts {
+		if !strings.HasPrefix(in.Name, "test[") || !strings.HasSuffix(in.Name, "/2]") {
+			t.Errorf("bucket name %q", in.Name)
+		}
+		for _, d := range strings.Fields(strings.TrimPrefix(in.Run, "go test ")) {
+			if seen[d] {
+				t.Errorf("directory %s in two groups", d)
+			}
+			seen[d] = true
+		}
+	}
+	if len(seen) != 4 {
+		t.Errorf("groups cover %v, want the 4 directories", seen)
+	}
+	if _, err := Parse([]byte(`{"tasks":{"t":{"run":"x","split":{"files":["**"],"by":"dir","buckets":-1}}}}`)); err == nil {
+		t.Error("negative buckets were accepted")
 	}
 }
 

@@ -66,6 +66,12 @@ The default policy does not accept `host` results from CI. On your own machine, 
 
 No ordinary check does this by accident. It matters only for code that tries to deceive, and `view` isolation on macOS is not a boundary against such code anyway. See the [trust model](trust-model.md#what-the-sandbox-has-to-guarantee).
 
+### Files copied by cloning on macOS
+
+**Wrong reuse, macOS only.** On APFS a program can copy a file by cloning it (`clonefile`), which moves neither the source's access time nor anything else about it. `cp -c` always clones; `ditto` clones on some versions of macOS. A check that clones a file and then reads only the copy hides the read of the original. Ordinary tools (`cp` without `-c`, compilers, test runners) read files instead. This is why results made on macOS stay with that developer; see the [trust model](trust-model.md).
+
+On Linux the same is possible with `copy_file_range` and `FICLONE` on XFS, Btrfs and overlayfs. There the sandbox's filter refuses those calls, and without the sandbox dejamo detects such a disk and keys every check on its whole scope. See [machines.md](machines.md#why-some-disks-hide-reads).
+
 ## What dejamo does not do
 
 ### Checks do not share files
@@ -111,6 +117,8 @@ Not supported.
 | Linux without unprivileged user namespaces | Same as macOS: `view` only. On Ubuntu 24.04, AppArmor blocks them by default; `dejamo doctor` prints the setting to change. |
 | Linux on other architectures | There is no system call filter, and `ns` isolation refuses to run checks unless `DEJAMO_NO_SECCOMP=1` is set. Without the filter a check can hide what it reads. Results made that way are recorded as `ns-nofilter`, which the default policy does not accept for the `ci` tier. |
 | A file system that does not record access times | Reads cannot be observed. Every result depends on all the files its check can see. This is correct, and coarse. dejamo prints a note. |
+| XFS, Btrfs or overlayfs (Docker's default) under `view` isolation | A file can be copied there without its read being seen, so dejamo treats the disk like one that records no access times. Under `ns` they work precisely. See [machines.md](machines.md). |
+| Containers with default options | `view` isolation and overlayfs: whole-scope keys. [machines.md](machines.md#containers) gives the two fixes. |
 | A file system without copy-on-write clones | Every copy is a real copy. Runs that have something to do cost more time and disk space. Linux file systems other than Btrfs and XFS are in this group, ext4 included. |
 
 ## Where dejamo runs more than you might expect
@@ -173,6 +181,7 @@ When every check has to run, dejamo is slower than running the commands directly
 
 - **The reusable workflow has not run on GitHub Actions.** Only this repository's own tests run there, on x64 and arm64 Linux and on macOS. The workflow passes actionlint, and the signing and verification path is tested end to end against a stand-in for GitHub's token service. [github-actions.md](github-actions.md#not-yet-confirmed-on-github) lists every assumption about GitHub that the first real runs have to confirm.
 - **amd64 Linux** has run only in those tests. The benchmarks and the other manual testing were on arm64.
-- **Scale.** The largest repository measured has 50,000 files. The largest real project measured has 39 checks. Stores with many thousands of records have not been measured.
-- **Languages.** The measurements and most tests use Node.js tools and shell commands. `dejamo init` also writes a configuration for Go. Other ecosystems should work wherever their tools read files in the ordinary way, and have not been tried.
+- **Scale.** The largest repository measured has 50,000 files. The largest real projects measured are TanStack Query (39 checks, 5,665 files) and the GitHub CLI (331 Go packages, 1,730 files). Stores with many thousands of records have not been measured.
+- **Languages.** Measured with Node.js (TanStack Query), Go (the GitHub CLI) and Python (Rich); see [benchmarks.md](benchmarks.md). `dejamo init` writes a configuration for Node.js and Go only. Rust, Ruby, PHP and Java should work wherever their tools read files in the ordinary way, and have not been tried.
+- **Network file systems** (NFS, SMB, and folders shared into a VM from its host) have not been tried.
 - **No release has been published.** The installer and the release workflow have not been used for a real release yet.

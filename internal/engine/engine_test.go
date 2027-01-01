@@ -312,6 +312,26 @@ func TestTasksStartLongestFirst(t *testing.T) {
 	}
 }
 
+// Where a file can be copied without its access time moving, and no filter
+// stops that, a result must not claim that a task read only some files.
+func TestCopiesThatHideReadsMakeResultsDependOnTheWholeScope(t *testing.T) {
+	isolate(t)
+	defer engine.SetCopiesHideReads(true)()
+	repo := newRepo(t, map[string]string{
+		"src/a.txt":   "a\n",
+		"src/b.txt":   "b\n",
+		"dejamo.json": cfgJSON(t, map[string]any{"one": "cat src/a.txt"}, nil),
+	})
+	rep := run(t, engine.Options{Root: repo, Isolation: "view"})
+	wantAll(t, rep, engine.StatusPassed)
+	if rep.Tracker != "none" {
+		t.Errorf("tracker %q, want none", rep.Tracker)
+	}
+	write(t, repo, "src/b.txt", "changed\n")
+	rep = run(t, engine.Options{Root: repo, Isolation: "view"})
+	wantAll(t, rep, engine.StatusPassed)
+}
+
 // 9: split into buckets with every test file in one directory.
 func TestSplitBucketsOneDirectory(t *testing.T) {
 	isolate(t)

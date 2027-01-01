@@ -425,10 +425,16 @@ func Run(ctx context.Context, o Options) (*Report, error) {
 		}
 		e.report.FreezeMs = time.Since(freezeStart).Milliseconds()
 		e.tracker = view.TrackerWorks(e.runDir)
-		e.report.Tracker = map[bool]string{true: "atime", false: "none"}[e.tracker]
 		if !e.tracker {
 			e.warn("this filesystem does not record reads, so every task is keyed on its whole scope")
+		} else if e.runner.Name() != "ns" && copiesHideReads(e.runDir) {
+			// Only the sandbox's filter stops a task from copying a file
+			// without reading it, so without it no read can be proven.
+			e.tracker = false
+			e.warn("on this filesystem a file can be copied without being seen as read, and only the Linux sandbox's " +
+				"system call filter prevents that, so every task is keyed on its whole scope. `dejamo doctor` says what to change")
 		}
+		e.report.Tracker = map[bool]string{true: "atime", false: "none"}[e.tracker]
 	}
 	e.report.Source = e.snap.Source
 	e.report.Files = e.snap.Len()
@@ -670,6 +676,9 @@ func (e *engine) hasWork(nodes []*node) bool {
 	}
 	return false
 }
+
+// copiesHideReads is view.CopiesHideReads; tests replace it.
+var copiesHideReads = view.CopiesHideReads
 
 // beforeFreeze, when set, runs between planning from git's index and copying
 // the work tree. Tests use it to change files in that gap.

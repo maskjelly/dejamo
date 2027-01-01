@@ -689,16 +689,31 @@ func cmdDoctor(args []string, stdout io.Writer) error {
 		} else {
 			row("copies", "full copies (this filesystem cannot clone files)")
 		}
-		if view.TrackerWorks(probe) {
-			row("reads", "tracked by access time: results depend only on the files a check read")
-		} else {
+		filtered := false
+		if r, err := sandbox.Select("ns"); err == nil && r.Name() == "ns" {
+			filtered = true
+		}
+		switch {
+		case !view.TrackerWorks(probe):
 			row("reads", "NOT tracked on this filesystem: results depend on a check's whole scope")
+			row("", "the filesystem holding "+home+" does not record access times (mounted noatime?)")
+			row("", "fix: set DEJAMO_HOME to a directory on a disk mounted with relatime or strictatime, or on tmpfs")
+		case !filtered && view.CopiesHideReads(probe):
+			row("reads", "NOT tracked: here a file can be copied without being seen as read (XFS, Btrfs, overlayfs)")
+			row("", "without the Linux sandbox nothing stops that, so results depend on a check's whole scope")
+			row("", "fix: enable the sandbox (see isolation below), or set DEJAMO_HOME to a directory on ext4 or tmpfs")
+		default:
+			row("reads", "tracked by access time: results depend only on the files a check read")
 		}
 		os.RemoveAll(probe)
 	}
 	if _, err := sandbox.Select("ns"); err != nil {
 		row("isolation", "view only: "+err.Error())
 		row("", "results made here cannot reach the ci tier")
+		if inContainer() {
+			row("", "in a container, the sandbox needs: --security-opt seccomp=unconfined --security-opt apparmor=unconfined")
+			row("", "  --security-opt systempaths=unconfined (Docker, Podman), or a container runtime that allows user namespaces")
+		}
 	} else if r, _ := sandbox.Select("ns"); r.Name() != "ns" {
 		row("isolation", r.Name()+": Linux namespaces without the system call filter (DEJAMO_NO_SECCOMP=1)")
 		row("", "results made here cannot reach the ci tier")
@@ -789,4 +804,15 @@ func cmdInit(args []string, stdout io.Writer) error {
 	fmt.Fprintln(stdout, "next: `dejamo run`, then `dejamo run` again to see the results reused")
 	_ = task{}
 	return nil
+}
+
+// inContainer reports whether dejamo seems to run in a Docker or Podman
+// container. It only decides which advice doctor gives.
+func inContainer() bool {
+	for _, p := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
 }

@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -101,6 +102,10 @@ var DefaultSetupFiles = []string{
 	"**/.pnpmfile.cjs", "**/.node-version", "**/.nvmrc", "**/.tool-versions", "patches/**", ".yarn/patches/**",
 	".yarn/plugins/**", ".yarn/releases/**",
 	"**/go.mod", "**/go.sum", "go.work", "go.work.sum",
+	"**/pyproject.toml", "**/uv.lock", "**/poetry.lock", "**/pdm.lock", "**/requirements*.txt", "**/constraints*.txt",
+	"**/Pipfile", "**/Pipfile.lock", "**/.python-version",
+	"**/Cargo.toml", "**/Cargo.lock", "**/rust-toolchain.toml", "**/rust-toolchain",
+	"**/Gemfile", "**/Gemfile.lock", "**/.ruby-version", "**/composer.json", "**/composer.lock",
 }
 
 // SetupFiles returns the patterns that select the setup command's files.
@@ -174,7 +179,9 @@ type Split struct {
 	// Buckets is the number of groups files are hashed into. A file's group
 	// depends only on its path, so adding a file never moves another file.
 	Buckets int `json:"buckets,omitempty"`
-	// By is "bucket" (default) or "file" for one instance per file.
+	// By is "bucket" (default), "file" for one instance per file, or "dir"
+	// for one instance per directory that holds matching files, or with
+	// Buckets, per group of such directories.
 	By string `json:"by,omitempty"`
 }
 
@@ -203,7 +210,7 @@ var DefaultAlways = []string{
 var DefaultPassEnv = []string{
 	"COREPACK_HOME", "PNPM_HOME", "BUN_INSTALL", "VOLTA_HOME", "NVM_DIR", "NVM_BIN", "FNM_DIR", "FNM_MULTISHELL_PATH",
 	"ASDF_DIR", "ASDF_DATA_DIR", "MISE_DATA_DIR", "RUSTUP_HOME", "CARGO_HOME", "GOROOT", "GOPATH", "GOMODCACHE",
-	"JAVA_HOME", "PLAYWRIGHT_BROWSERS_PATH", "USER", "LOGNAME",
+	"JAVA_HOME", "PLAYWRIGHT_BROWSERS_PATH", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "PIP_CACHE_DIR", "USER", "LOGNAME",
 }
 
 // Parse reads a configuration and fills in defaults.
@@ -321,8 +328,12 @@ func Parse(data []byte) (*File, error) {
 				if t.Split.Buckets != 0 {
 					return nil, fmt.Errorf("%s: task %q: split.buckets has no meaning with by: \"file\"", FileName, name)
 				}
+			case "dir":
+				if t.Split.Buckets < 0 {
+					return nil, fmt.Errorf("%s: task %q: split.buckets must not be negative", FileName, name)
+				}
 			default:
-				return nil, fmt.Errorf("%s: task %q: split.by must be \"bucket\" or \"file\"", FileName, name)
+				return nil, fmt.Errorf("%s: task %q: split.by must be \"bucket\", \"file\" or \"dir\"", FileName, name)
 			}
 		}
 		for _, n := range t.Needs {
@@ -486,13 +497,45 @@ func (f *File) Instances(tasks []string, paths []string) ([]Instance, error) {
 		}
 		groups := map[string][]string{}
 		var order []string
-		if t.Split.By == "file" {
+		dirs := map[string][]string{} // by "dir": label -> its directories, sorted
+		switch t.Split.By {
+		case "file":
 			for _, p := range files {
 				label := p
 				groups[label] = []string{p}
 				order = append(order, label)
 			}
-		} else {
+		case "dir":
+			// The command gets directories, not the files in them: tools
+			// such as go test and cargo test take packages. Without
+			// buckets there is one instance per directory, in path order.
+			// With them, a directory's group depends only on its path.
+			n := t.Split.Buckets
+			for _, p := range files {
+				d := path.Dir(p)
+				label := d
+				if n > 0 {
+					h := fnv.New32a()
+					h.Write([]byte(d))
+					label = fmt.Sprintf("%d/%d", int(h.Sum32()%uint32(n))+1, n)
+				}
+				if _, ok := groups[label]; !ok {
+					order = append(order, label)
+				}
+				if !slices.Contains(dirs[label], d) {
+					dirs[label] = append(dirs[label], d)
+				}
+				groups[label] = append(groups[label], p)
+			}
+			if n > 0 {
+				sortBuckets(order)
+			} else {
+				sort.Strings(order)
+			}
+			for _, ds := range dirs {
+				sort.Strings(ds)
+			}
+		default:
 			n := t.Split.Buckets
 			for _, p := range files {
 				h := fnv.New32a()
@@ -503,19 +546,18 @@ func (f *File) Instances(tasks []string, paths []string) ([]Instance, error) {
 				}
 				groups[label] = append(groups[label], p)
 			}
-			sort.Slice(order, func(i, j int) bool {
-				var a, b int
-				fmt.Sscanf(order[i], "%d/", &a)
-				fmt.Sscanf(order[j], "%d/", &b)
-				return a < b
-			})
+			sortBuckets(order)
 		}
 		for _, label := range order {
 			inst := base
 			inst.Name = name + "[" + label + "]"
 			inst.Files = groups[label]
-			args := make([]string, len(inst.Files))
-			for i, p := range inst.Files {
+			targets := inst.Files
+			if d, ok := dirs[label]; ok {
+				targets = d
+			}
+			args := make([]string, len(targets))
+			for i, p := range targets {
 				rel := p
 				if inst.Cwd != "" {
 					r, err := filepath.Rel(filepath.FromSlash(inst.Cwd), filepath.FromSlash(p))
@@ -524,7 +566,16 @@ func (f *File) Instances(tasks []string, paths []string) ([]Instance, error) {
 					}
 					rel = filepath.ToSlash(r)
 				}
-				if strings.HasPrefix(rel, "-") {
+				switch {
+				case t.Split.By == "dir" && rel == ".":
+					rel = "."
+				case t.Split.By == "dir":
+					// ./pkg, never pkg: go test reads a bare name as an
+					// import path.
+					if !strings.HasPrefix(rel, "../") {
+						rel = "./" + rel
+					}
+				case strings.HasPrefix(rel, "-"):
 					rel = "./" + rel // never let a file name read as an option
 				}
 				args[i] = shellQuote(rel)
@@ -539,6 +590,16 @@ func (f *File) Instances(tasks []string, paths []string) ([]Instance, error) {
 		}
 	}
 	return out, nil
+}
+
+// sortBuckets sorts bucket labels such as "2/8" by their number.
+func sortBuckets(order []string) {
+	sort.Slice(order, func(i, j int) bool {
+		var a, b int
+		fmt.Sscanf(order[i], "%d/", &a)
+		fmt.Sscanf(order[j], "%d/", &b)
+		return a < b
+	})
 }
 
 func concat(lists ...[]string) []string {
