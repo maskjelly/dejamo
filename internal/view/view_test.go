@@ -828,20 +828,24 @@ func TestTrackerWorks(t *testing.T) {
 // it. On APFS neither the access time nor anything else of the source
 // changes, so content that reaches a task this way goes unseen. This test
 // records the gap; when it starts failing the gap has been closed.
+//
+// cp -c always asks for a clone. ditto makes one on some versions of macOS
+// and reads the file on others; there the read is seen, as it should be.
 func TestKnownGapCloneCopyIsUndetected(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("clonefile(2) is macOS")
 	}
 	f := newFixture(t)
 	for _, c := range []struct {
-		name string
-		cmd  []string
-		file string
+		name    string
+		cmd     []string
+		file    string
+		mayRead bool // the command may read the file instead of cloning it
 	}{
-		{"cp -c small", []string{"cp", "-c"}, "src/a.txt"},
-		{"cp -c big", []string{"cp", "-c"}, "src/big.bin"},
-		{"ditto small", []string{"ditto"}, "src/a.txt"},
-		{"ditto big", []string{"ditto"}, "src/big.bin"},
+		{"cp -c small", []string{"cp", "-c"}, "src/a.txt", false},
+		{"cp -c big", []string{"cp", "-c"}, "src/big.bin", false},
+		{"ditto small", []string{"ditto"}, "src/a.txt", true},
+		{"ditto big", []string{"ditto"}, "src/big.bin", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			v := f.view(t)
@@ -859,7 +863,11 @@ func TestKnownGapCloneCopyIsUndetected(t *testing.T) {
 			u := probe(t, v)
 			r := f.fileReads(u)
 			t.Logf("KNOWN GAP check: %s of %s then reading the copy -> Probe reads %q", c.name, c.file, r)
-			if len(r) != 0 {
+			switch {
+			case len(r) == 0:
+			case c.mayRead && eq(r, []string{c.file}):
+				t.Logf("%s read %s here instead of cloning it, and the read was seen", c.name, c.file)
+			default:
 				t.Errorf("gap closed? %s is now detected: %q", c.file, r)
 			}
 		})

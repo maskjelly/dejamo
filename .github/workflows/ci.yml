@@ -50,6 +50,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      # On Linux the sandbox tests have to run. With this set, a machine
+      # without namespaces fails them instead of skipping them.
+      DEJAMO_REQUIRE_NS: ${{ startsWith(matrix.os, 'ubuntu') && '1' || '' }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
