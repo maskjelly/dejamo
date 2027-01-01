@@ -30,4 +30,4 @@ First public version of the source. No release has been published yet.
 
 ### Known limits
 
-See [docs/limits.md](docs/limits.md). In particular: the GitHub Actions workflow has not run on GitHub yet, and the system call filter for amd64 has not run on an amd64 kernel.
+See [docs/limits.md](docs/limits.md). In particular: the reusable GitHub Actions workflow has not run on GitHub yet. The repository's own tests do run there, on x64 and arm64 Linux and on macOS.

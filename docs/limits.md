@@ -109,7 +109,6 @@ Not supported.
 |---|---|
 | macOS | `view` isolation only. A check is not prevented from reaching outside its copy, and the network is not restricted. Results made on macOS are not accepted for the `ci` tier by default. |
 | Linux without unprivileged user namespaces | Same as macOS: `view` only. On Ubuntu 24.04, AppArmor blocks them by default; `dejamo doctor` prints the setting to change. |
-| Linux on amd64 | The system call filter for amd64 is written and compiled, and has not run on an amd64 kernel yet. All Linux testing so far was on arm64. |
 | Linux on other architectures | There is no system call filter, and `ns` isolation refuses to run checks unless `DEJAMO_NO_SECCOMP=1` is set. Without the filter a check can hide what it reads. Results made that way are recorded as `ns-nofilter`, which the default policy does not accept for the `ci` tier. |
 | A file system that does not record access times | Reads cannot be observed. Every result depends on all the files its check can see. This is correct, and coarse. dejamo prints a note. |
 | A file system without copy-on-write clones | Every copy is a real copy. Runs that have something to do cost more time and disk space. Linux file systems other than Btrfs and XFS are in this group, ext4 included. |
@@ -172,8 +171,8 @@ When every check has to run, dejamo is slower than running the commands directly
 
 ## Not verified yet
 
-- **Nothing has run on GitHub Actions.** The workflow passes actionlint, and the signing and verification path is tested end to end against a stand-in for GitHub's token service. [github-actions.md](github-actions.md#not-yet-confirmed-on-github) lists every assumption about GitHub that the first real runs have to confirm.
-- **amd64 Linux** has not been run, as said above.
+- **The reusable workflow has not run on GitHub Actions.** Only this repository's own tests run there, on x64 and arm64 Linux and on macOS. The workflow passes actionlint, and the signing and verification path is tested end to end against a stand-in for GitHub's token service. [github-actions.md](github-actions.md#not-yet-confirmed-on-github) lists every assumption about GitHub that the first real runs have to confirm.
+- **amd64 Linux** has run only in those tests. The benchmarks and the other manual testing were on arm64.
 - **Scale.** The largest repository measured has 50,000 files. The largest real project measured has 39 checks. Stores with many thousands of records have not been measured.
 - **Languages.** The measurements and most tests use Node.js tools and shell commands. `dejamo init` also writes a configuration for Go. Other ecosystems should work wherever their tools read files in the ordinary way, and have not been tried.
 - **No release has been published.** The installer and the release workflow have not been used for a real release yet.

@@ -6,7 +6,7 @@ dejamo runs your checks (lint, type checks, tests) and records which files each 
 
 You list the commands you already have. You do not declare their inputs: dejamo observes them. It is one static binary and one reusable GitHub Actions workflow.
 
-> **Status: pre-release (0.1.0-dev).** No release has been published yet, and the GitHub Actions workflow has not run on GitHub yet. The engine is tested on macOS and on Linux. See [What is tested](#what-is-tested).
+> **Status: pre-release (0.1.0-dev).** No release has been published yet, and the reusable GitHub Actions workflow has not run on GitHub yet. The engine is tested on macOS and on Linux, x64 and arm64. See [What is tested](#what-is-tested).
 
 ## What it looks like
 
@@ -190,10 +190,10 @@ The complete list, with what happens in each case and what to do about it: [docs
 
 | | |
 |---|---|
-| Unit tests | 357 tests in 12 packages, all passing on Ubuntu 24.04 (arm64, kernel 6.8). The 330 that are not Linux-only also pass on macOS (arm64, APFS) |
+| Unit tests | 370 tests in 12 packages, all passing on Ubuntu 24.04, on arm64 and on x64. The 342 that are not Linux-only also pass on macOS (arm64, APFS) |
 | End-to-end tests | 28 tests that drive the built binary, including a change's whole life against a stand-in for GitHub's token service, and attempts to forge, replay and mislabel results |
-| Sandbox | Tested on Linux arm64 with user namespaces. The system call filter for amd64 is written but has not run on an amd64 kernel yet |
-| GitHub Actions workflow | Checked with actionlint. **It has not run on GitHub yet.** [docs/github-actions.md](docs/github-actions.md#not-yet-confirmed-on-github) lists every assumption that the first real run has to confirm |
+| Sandbox | Tested on Linux with user namespaces, on arm64 and on x64. This repository's CI runs the sandbox tests on both and fails if they are skipped |
+| GitHub Actions workflow | The reusable workflow is checked with actionlint. **It has not run on GitHub yet.** This repository's own CI, which tests dejamo and does not use it, does run there. [docs/github-actions.md](docs/github-actions.md#not-yet-confirmed-on-github) lists every assumption that the first real run has to confirm |
 | Windows | Not supported |
 
 ## Requirements

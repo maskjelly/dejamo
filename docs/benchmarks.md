@@ -2,7 +2,7 @@
 
 This page holds the measurements behind the numbers in the README, with the conditions they were taken under and what they do not show. The scripts are in [`bench/`](../bench/README.md), and that page says how to repeat every number here.
 
-All of these are measurements on one developer machine. **There are no measurements from GitHub Actions yet**, because the workflow has not run there. Do not read any of this as a statement about CI minutes saved in your project. That depends on how often your changes touch what your checks read.
+All of these are measurements on one developer machine. **There are no measurements from GitHub Actions yet**, because the reusable workflow has not run there. Do not read any of this as a statement about CI minutes saved in your project. That depends on how often your changes touch what your checks read.
 
 ## Conditions
 
