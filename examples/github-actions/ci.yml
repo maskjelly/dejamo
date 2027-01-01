@@ -1,0 +1,43 @@
+# Calling workflow for a repository that adopts dejamo.
+# Save it as .github/workflows/ci.yml (any name works) and edit the lines
+# marked EDIT. See docs/github-actions.md in the dejamo repository.
+
+name: ci
+
+on:
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  push:
+    branches: [main] # EDIT if your default branch is not "main"
+
+# Pull requests: a new push cancels the older run of the same pull request.
+# Merge queue and default branch: every run gets its own group (the run id),
+# so nothing is cancelled. A cancelled merge_group run leaves the queue
+# without a result until it times out; a cancelled push run loses the
+# records that later runs reuse.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  dejamo:
+    # EDIT: replace the forty zeros with the full commit SHA of the dejamo
+    # release you use, and put the same reference in trust.github.workflows
+    # in dejamo.json. Use a commit whose DEJAMO_VERSION is a real release.
+    uses: maskjelly/dejamo/.github/workflows/dejamo.yml@0000000000000000000000000000000000000000
+    # The called jobs can only lower these, never raise them. Pull requests
+    # from forks are lowered to read-only by GitHub anyway.
+    permissions:
+      contents: write # the run jobs push refs/dejamo/records
+      id-token: write # the run jobs sign records with an ID token
+      actions: read # the run jobs download packed environments from earlier runs' artifacts
+    with:
+      max-shards: 4 # EDIT: most parallel run jobs, 1-64
+      # EDIT: uncomment what your checks need. Paths are relative to the
+      # repository root.
+      # run-runner: ubuntu-24.04-arm
+      # go-version-file: go.mod
+      # node-version-file: .nvmrc

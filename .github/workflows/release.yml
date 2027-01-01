@@ -1,0 +1,70 @@
+# Release: runs when a tag v* is pushed.
+#
+# It rebuilds the binaries from the tagged commit and stops unless their
+# version and Linux SHA-256 sums equal the constants in
+# .github/workflows/dejamo.yml at that commit. Then it attests the files and
+# creates a draft release. A maintainer reviews and publishes the draft.
+# See docs/releasing.md.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Nothing by default. The release job asks for what it needs.
+permissions: {}
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the draft release and upload its files
+      id-token: write # OIDC token for the Sigstore signing certificate
+      attestations: write # store the build provenance attestation
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No cache: the Go build cache is restored from entries that other
+      # workflow runs saved, including runs from pull request code. A poisoned
+      # cache entry must not reach a release build, so this job builds
+      # everything from source.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build and compare with the workflow constants
+        run: scripts/release.sh "${GITHUB_REF_NAME#v}" --check
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          prerelease=""
+          case "$version" in
+            *-*) prerelease="--prerelease" ;;
+          esac
+          # shellcheck disable=SC2086 # $prerelease is empty or one flag
+          gh release create "$tag" \
+            --draft \
+            --verify-tag \
+            $prerelease \
+            --title "dejamo $version" \
+            --generate-notes \
+            dist/*

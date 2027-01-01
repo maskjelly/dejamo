@@ -1,0 +1,751 @@
+# dejamo: reusable workflow, called from the repositories that adopt dejamo.
+#
+# Adopters do not copy this file. They call it by its full path in the dejamo
+# repository, pinned to a full commit SHA:
+#
+#     uses: maskjelly/dejamo/.github/workflows/dejamo.yml@<40-character commit SHA>
+#
+# and pin the same reference in the trust policy of their dejamo.json
+# (trust.github.workflows). The OIDC claim job_workflow_ref of every job below
+# names this file and that reference, so a caller that points at another ref,
+# another repository or a local copy gets tokens the policy rejects. A tag can
+# be moved by whoever controls this repository; a commit SHA cannot. The exact
+# text of job_workflow_ref for a tag or SHA reference has not been confirmed
+# on GitHub yet; read it from the first run (see docs/github-actions.md).
+#
+# Security rule: no code that a pull request author controls runs outside
+# dejamo's sandbox in a job that can request ID tokens. Every step below is a
+# pinned action, a fixed shell snippet written in this file, or the dejamo
+# binary, checked against a SHA-256 written in this file. Inputs are data:
+# they are validated before use, and they reach shell only through
+# environment variables, never through ${{ }} inside run:.
+#
+# Every input can be set by whoever edits the CALLING workflow, and on a
+# pull_request or merge_group run the calling workflow comes from the change
+# under test. So every input is attacker-controlled. That is why the dejamo
+# version and its checksums are constants in this file, not inputs, and why
+# every job after the first reads only values that the inputs job validated.
+
+name: dejamo
+
+on:
+  workflow_call:
+    inputs:
+      max-shards:
+        description: "Most parallel run jobs (1-64)."
+        type: number
+        required: false
+        default: 4
+      run-runner:
+        description: "Runner label for the plan, run and gate jobs. Allowed: ubuntu-24.04, ubuntu-24.04-arm."
+        type: string
+        required: false
+        default: ubuntu-24.04
+      run-timeout-minutes:
+        description: "Timeout of each run job, in minutes (1-360)."
+        type: number
+        required: false
+        default: 60
+      go-version-file:
+        description: "Path of go.mod (or another version file) for actions/setup-go, relative to the repository root. Empty: no Go."
+        type: string
+        required: false
+        default: ""
+      node-version-file:
+        description: "Path of .nvmrc, .node-version or package.json for actions/setup-node, relative to the repository root. Empty: no Node.js."
+        type: string
+        required: false
+        default: ""
+    outputs:
+      hits:
+        description: "Number of tasks that had a trusted passing record at plan time."
+        value: ${{ jobs.plan.outputs.hits }}
+      misses:
+        description: "Number of tasks that had no trusted passing record at plan time."
+        value: ${{ jobs.plan.outputs.misses }}
+
+# Nothing by default. Each job asks for exactly what it needs.
+permissions: {}
+
+env:
+  # ------------------------------------------------------------------
+  # Where the dejamo binary comes from. scripts/release.sh --update-workflow
+  # rewrites these four lines; keep their format. Never take any of these
+  # from an input or from the change under test.
+  DEJAMO_RELEASE_REPO: maskjelly/dejamo
+  DEJAMO_VERSION: 0.0.0
+  DEJAMO_SHA256_LINUX_AMD64: "0000000000000000000000000000000000000000000000000000000000000000"
+  DEJAMO_SHA256_LINUX_ARM64: "0000000000000000000000000000000000000000000000000000000000000000"
+  # ------------------------------------------------------------------
+  # Default branch of the calling repository, from the event payload (set by
+  # GitHub, not by the change). The trust policy is read from this branch.
+  DEJAMO_POLICY_BRANCH: ${{ github.event.repository.default_branch }}
+
+# KEEP plan, run AND gate ALIKE. A result's key contains the platform and the
+# SHA-256 of every program a check starts, as found on PATH. dejamo plan computes
+# the same keys to look results up, so plan and gate must see exactly the
+# programs the run job sees: the same runner label, the same toolchain steps
+# with the same validated inputs, the same dejamo install, in the same order
+# (each step that writes $GITHUB_PATH puts its directory first). A job that
+# differs computes other keys, finds nothing, and the gate fails every time.
+# Do not drop a "useless" toolchain step from plan or gate, and do not add a
+# step that changes PATH or installs programs to one job only.
+
+jobs:
+  inputs:
+    name: inputs
+    # A fixed label: the runner label of the other jobs is one of the inputs
+    # checked here.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      runner: ${{ steps.check.outputs.runner }}
+      timeout: ${{ steps.check.outputs.timeout }}
+      shards: ${{ steps.check.outputs.shards }}
+      go-version-file: ${{ steps.check.outputs.go }}
+      node-version-file: ${{ steps.check.outputs.node }}
+      # Sparse-checkout patterns for the version files, empty when unused.
+      # Only validated paths reach them; the allowed characters contain no
+      # pattern syntax, so each matches exactly one path.
+      go-pattern: ${{ steps.check.outputs.go-pattern }}
+      node-pattern: ${{ steps.check.outputs.node-pattern }}
+    steps:
+      - name: Check inputs
+        id: check
+        env:
+          MAX_SHARDS: ${{ inputs.max-shards }}
+          RUN_RUNNER: ${{ inputs.run-runner }}
+          RUN_TIMEOUT: ${{ inputs.run-timeout-minutes }}
+          GO_FILE: ${{ inputs.go-version-file }}
+          NODE_FILE: ${{ inputs.node-version-file }}
+        run: |
+          set -eu
+          # Byte-wise character classes and lengths.
+          export LC_ALL=C
+          fail() { echo "::error::$1"; exit 1; }
+
+          whole() { # name value min max
+            case "$2" in
+              ''|*[!0-9]*) fail "$1 must be a whole number from $3 to $4" ;;
+            esac
+            # Reject leading zeros and absurd lengths before arithmetic.
+            case "$2" in
+              0?*) fail "$1 must be a whole number from $3 to $4" ;;
+            esac
+            if [ "${#2}" -gt 4 ] || [ "$2" -lt "$3" ] || [ "$2" -gt "$4" ]; then
+              fail "$1 must be a whole number from $3 to $4"
+            fi
+          }
+          whole max-shards "$MAX_SHARDS" 1 64
+          whole run-timeout-minutes "$RUN_TIMEOUT" 1 360
+
+          # Only GitHub-hosted images on which the userns sysctl is known to
+          # apply. A self-hosted label is refused, because the caller (and so
+          # a pull request) chooses this input.
+          case "$RUN_RUNNER" in
+            ubuntu-24.04|ubuntu-24.04-arm) ;;
+            *) fail "run-runner must be ubuntu-24.04 or ubuntu-24.04-arm" ;;
+          esac
+
+          # A version file is handed to setup-go or setup-node, which read it
+          # and may print its content in an error message. A path such as
+          # /proc/self/environ would print the job's token-request
+          # credentials. So: a relative path inside the repository, made of
+          # plain characters, with no empty, "..", or ".git" segment. Each
+          # job also checks that it is a regular file inside the checkout.
+          path_input() { # name value
+            [ -n "$2" ] || return 0
+            if [ "${#2}" -gt 200 ]; then fail "$1 must be at most 200 characters"; fi
+            case "$2" in
+              /*|-*) fail "$1 must be a relative path that does not start with / or -" ;;
+              *[!A-Za-z0-9._/-]*) fail "$1 may contain only A-Z a-z 0-9 . _ / -" ;;
+            esac
+            case "/$2/" in
+              *//*|*/../*|*/.git/*) fail "$1 may not contain an empty, .. or .git path segment" ;;
+            esac
+          }
+          path_input go-version-file "$GO_FILE"
+          path_input node-version-file "$NODE_FILE"
+
+          if [ -z "$DEJAMO_POLICY_BRANCH" ]; then
+            fail "could not read the default branch from the event"
+          fi
+          go_pattern=""
+          node_pattern=""
+          if [ -n "$GO_FILE" ]; then go_pattern="/$GO_FILE"; fi
+          if [ -n "$NODE_FILE" ]; then node_pattern="/$NODE_FILE"; fi
+          {
+            echo "runner=$RUN_RUNNER"
+            echo "timeout=$RUN_TIMEOUT"
+            echo "shards=$MAX_SHARDS"
+            echo "go=$GO_FILE"
+            echo "node=$NODE_FILE"
+            echo "go-pattern=$go_pattern"
+            echo "node-pattern=$node_pattern"
+          } >> "$GITHUB_OUTPUT"
+
+  plan:
+    name: plan
+    needs: inputs
+    # Same label and toolchain as the run job; see the note above "jobs:".
+    runs-on: ${{ needs.inputs.outputs.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read # clone the commit's trees, the default branch and refs/dejamo/records
+    outputs:
+      hits: ${{ steps.plan.outputs.hits }}
+      misses: ${{ steps.plan.outputs.misses }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      # Name and identity of the programs in this plan's keys. The run and
+      # gate jobs stop at once if theirs differ.
+      tools: ${{ steps.plan.outputs.tools }}
+    env:
+      GO_FILE: ${{ needs.inputs.outputs.go-version-file }}
+      NODE_FILE: ${{ needs.inputs.outputs.node-version-file }}
+    steps:
+      # Partial clone: commits and trees, no file contents except dejamo.json,
+      # the version files and every .gitattributes file (dejamo reads those to
+      # know which bytes a checkout of each file holds; fetching them here
+      # takes one request instead of one per file). dejamo plan --tree reads
+      # tree objects; any other blob it needs is fetched on demand from the
+      # promisor remote. Empty pattern lines are ignored.
+      - name: Check out trees only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            /dejamo.json
+            .gitattributes
+            ${{ needs.inputs.outputs.go-pattern }}
+            ${{ needs.inputs.outputs.node-pattern }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: true # later fetches in this job need them (private repositories)
+
+      - name: Fetch default branch and records
+        run: |
+          set -eu
+          git fetch --no-tags --depth=1 origin \
+            "+refs/heads/${DEJAMO_POLICY_BRANCH}:refs/remotes/origin/${DEJAMO_POLICY_BRANCH}"
+          if git ls-remote --exit-code origin refs/dejamo/records >/dev/null; then
+            # Records are small blobs; fetch them whole (--no-filter), not lazily.
+            git fetch --no-tags --no-filter --depth=1 origin \
+              +refs/dejamo/records:refs/dejamo/records
+          else
+            echo "::notice::refs/dejamo/records does not exist yet; every task will run."
+          fi
+
+      # Same as in the run job: see the comment there.
+      - name: Check version files
+        if: env.GO_FILE != '' || env.NODE_FILE != ''
+        run: |
+          set -eu
+          ws="$(realpath -e -- "$GITHUB_WORKSPACE")"
+          for f in "$GO_FILE" "$NODE_FILE"; do
+            [ -n "$f" ] || continue
+            p="$GITHUB_WORKSPACE/$f"
+            if [ -L "$p" ] || [ ! -f "$p" ]; then
+              echo "::error::$f must be a regular file in the repository, not a symbolic link"
+              exit 1
+            fi
+            real="$(realpath -e -- "$p")"
+            case "$real" in
+              "$ws"/*) ;;
+              *) echo "::error::$f resolves to a path outside the repository"; exit 1 ;;
+            esac
+          done
+
+      - name: Set up Go
+        if: env.GO_FILE != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ env.GO_FILE }}
+          cache: false
+
+      - name: Set up Node.js
+        if: env.NODE_FILE != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ env.NODE_FILE }}
+          package-manager-cache: false
+
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install dejamo
+        run: |
+          set -eu
+          case "$(uname -m)" in
+            x86_64)  arch=amd64; sum="$DEJAMO_SHA256_LINUX_AMD64" ;;
+            aarch64) arch=arm64; sum="$DEJAMO_SHA256_LINUX_ARM64" ;;
+            *) echo "::error::unsupported machine $(uname -m)"; exit 1 ;;
+          esac
+          dir="$RUNNER_TEMP/dejamo-bin"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/dejamo" \
+            "https://github.com/${DEJAMO_RELEASE_REPO}/releases/download/v${DEJAMO_VERSION}/dejamo_${DEJAMO_VERSION}_linux_${arch}"
+          echo "${sum}  $dir/dejamo" | sha256sum -c -
+          chmod 0555 "$dir/dejamo"
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Plan
+        id: plan
+        env:
+          MAX_SHARDS: ${{ needs.inputs.outputs.shards }}
+        run: |
+          set -u
+          # dejamo prints file and task names, which come from the change under
+          # test. Nothing it prints may be taken for a workflow command: a
+          # command could set this step's outputs, and the gate believes
+          # "misses". The runner stops listening until it sees a word made up
+          # here, which the change cannot know. dejamo writes its outputs to
+          # the $GITHUB_OUTPUT file itself, which this does not affect.
+          quiet="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$quiet"
+          rc=0
+          dejamo plan \
+            --tree "$GITHUB_SHA" \
+            --policy-rev "origin/$DEJAMO_POLICY_BRANCH" \
+            --store git:origin \
+            --shards "$MAX_SHARDS" \
+            --github-output || rc=$?
+          echo "::$quiet::"
+          exit "$rc"
+
+  run:
+    name: run ${{ matrix.shard }}
+    needs: [inputs, plan]
+    # Skipped (not failed) when nothing needs to run. This guard also keeps
+    # an empty matrix from ever being expanded.
+    if: needs.plan.result == 'success' && needs.plan.outputs.misses != '0'
+    runs-on: ${{ needs.inputs.outputs.runner }}
+    timeout-minutes: ${{ fromJSON(needs.inputs.outputs.timeout) }}
+    permissions:
+      contents: write # dejamo pushes refs/dejamo/records (compare-and-swap)
+      id-token: write # dejamo requests an ID token to sign each record
+      # The fetch step lists and downloads the packed-environment artifacts
+      # of earlier runs through the REST API; that needs read access to
+      # Actions. Uploading this run's own artifact needs no permission.
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      GO_FILE: ${{ needs.inputs.outputs.go-version-file }}
+      NODE_FILE: ${{ needs.inputs.outputs.node-version-file }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          # Credentials go to a file under $RUNNER_TEMP (checkout v6+), which
+          # dejamo uses to push records. dejamo's sandbox does not see that file.
+          persist-credentials: true
+
+      - name: Fetch default branch
+        run: |
+          set -eu
+          git fetch --no-tags --depth=1 origin \
+            "+refs/heads/${DEJAMO_POLICY_BRANCH}:refs/remotes/origin/${DEJAMO_POLICY_BRANCH}"
+
+      # The inputs job checked the spelling of the paths. The checkout is the
+      # change under test, so a path that looks fine can still be a symbolic
+      # link, for example to /proc/self/environ, which setup-go or setup-node
+      # would read and echo into the log with this job's token-request
+      # credentials in it. Require a regular file, not a symbolic link, whose
+      # real path is inside the workspace.
+      - name: Check version files
+        if: env.GO_FILE != '' || env.NODE_FILE != ''
+        run: |
+          set -eu
+          ws="$(realpath -e -- "$GITHUB_WORKSPACE")"
+          for f in "$GO_FILE" "$NODE_FILE"; do
+            [ -n "$f" ] || continue
+            p="$GITHUB_WORKSPACE/$f"
+            if [ -L "$p" ] || [ ! -f "$p" ]; then
+              echo "::error::$f must be a regular file in the repository, not a symbolic link"
+              exit 1
+            fi
+            real="$(realpath -e -- "$p")"
+            case "$real" in
+              "$ws"/*) ;;
+              *) echo "::error::$f resolves to a path outside the repository"; exit 1 ;;
+            esac
+          done
+
+      # Toolchains: pinned actions only. The version files are read as data,
+      # from the change under test; dejamo keys results on the programs a
+      # check starts, so another version never reuses a result.
+      # Package-manager caching is off, because it would run the package
+      # manager outside the sandbox and restore a cache into this job.
+      - name: Set up Go
+        if: env.GO_FILE != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ env.GO_FILE }}
+          cache: false
+
+      - name: Set up Node.js
+        if: env.NODE_FILE != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ env.NODE_FILE }}
+          package-manager-cache: false
+
+      # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor.
+      # dejamo's "ns" isolation needs them. plan and gate run the same step so
+      # that the three jobs stay alike.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install dejamo
+        run: |
+          set -eu
+          case "$(uname -m)" in
+            x86_64)  arch=amd64; sum="$DEJAMO_SHA256_LINUX_AMD64" ;;
+            aarch64) arch=arm64; sum="$DEJAMO_SHA256_LINUX_ARM64" ;;
+            *) echo "::error::unsupported machine $(uname -m)"; exit 1 ;;
+          esac
+          dir="$RUNNER_TEMP/dejamo-bin"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/dejamo" \
+            "https://github.com/${DEJAMO_RELEASE_REPO}/releases/download/v${DEJAMO_VERSION}/dejamo_${DEJAMO_VERSION}_linux_${arch}"
+          echo "${sum}  $dir/dejamo" | sha256sum -c -
+          chmod 0555 "$dir/dejamo"
+          echo "$dir" >> "$GITHUB_PATH"
+
+      # Packed environment, part 1 of 3: which archive could replace setup.
+      # dejamo names the dependency environment (a hash of the setup command,
+      # the setup files, the toolchain, the platform and the isolation) and
+      # the digests of the archives for it that a record trusted at this
+      # stage names. It reads and hashes files; it runs nothing from the
+      # repository. env is empty when dejamo.json has no setup command.
+      #
+      # Every pack step may fail without failing the job: the checks then
+      # run after a fresh setup, exactly as without packs. Nothing here
+      # changes which checks count as passed; only dejamo decides that.
+      - name: Name the dependency environment
+        id: env
+        continue-on-error: true
+        run: |
+          set -u
+          quiet="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$quiet" # see the Plan step
+          rc=0
+          dejamo env \
+            --isolation ns \
+            --policy-rev "origin/$DEJAMO_POLICY_BRANCH" \
+            --store git:origin \
+            --github-output || rc=$?
+          echo "::$quiet::"
+          exit "$rc"
+
+      - name: Check the environment id
+        id: envid
+        continue-on-error: true
+        env:
+          RAW_ID: ${{ steps.env.outputs.env }}
+          RAW_PACKS: ${{ steps.env.outputs.packs }}
+        run: |
+          # The id goes into artifact names and paths, the digests into
+          # artifact names and comparisons, so both must be plain hex.
+          # Anything else disables packs for this job.
+          if ! [[ "$RAW_ID" =~ ^[0-9a-f]{24}$ ]]; then
+            if [ -n "$RAW_ID" ]; then
+              echo "::warning::dejamo env printed an unexpected id; packed environments are not used."
+            fi
+            exit 0
+          fi
+          packs=""
+          n=0
+          IFS=',' read -r -a list <<< "$RAW_PACKS"
+          for d in "${list[@]}"; do
+            if ! [[ "$d" =~ ^[0-9a-f]{64}$ ]]; then
+              if [ -n "$d" ]; then
+                echo "::warning::dejamo env printed an unexpected digest; it is ignored."
+              fi
+            elif [ "$n" -lt 3 ]; then
+              packs="$packs $d"
+              n=$((n + 1))
+            fi
+          done
+          {
+            echo "id=$RAW_ID"
+            echo "packs=${packs# }"
+          } >> "$GITHUB_OUTPUT"
+
+      # Packed environment, part 2 of 3: fetch a candidate archive from the
+      # artifacts of earlier runs. Any workflow run in the repository can
+      # upload an artifact with these names, a pull request's included, so
+      # the zip is untrusted. Only one member is read, and only to standard
+      # output (unzip -p): nothing in the zip chooses a path that gets
+      # written. The shell digest check only saves time; dejamo checks the
+      # digest again against a signed record before it unpacks anything.
+      - name: Fetch packed environment
+        id: fetch
+        if: steps.envid.outputs.id != '' && steps.envid.outputs.packs != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENV_ID: ${{ steps.envid.outputs.id }}
+          PACKS: ${{ steps.envid.outputs.packs }}
+        run: |
+          set -u
+          dir="$RUNNER_TEMP/dejamo-env-cache"
+          mkdir -p "$dir"
+          out="$dir/$ENV_ID.tar.zst"
+          zip="$RUNNER_TEMP/dejamo-env-download.zip"
+          limit=$((8 * 1024 * 1024 * 1024)) # 8 GiB
+          read -r -a digests <<< "$PACKS"
+          for digest in "${digests[@]}"; do
+            name="dejamo-env-$ENV_ID-${digest:0:16}"
+            # Newest first, not expired, not too large, at most two per name.
+            # name and limit are plain hex and digits, checked above.
+            if ! ids="$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=5" \
+              --jq "[.artifacts[] | select(.name == \"$name\" and .expired == false and .size_in_bytes <= $limit)] | sort_by(.created_at) | reverse | .[:2] | .[].id")"; then
+              echo "::notice::could not list artifacts named $name"
+              continue
+            fi
+            for id in $ids; do
+              case "$id" in
+                ''|*[!0-9]*) continue ;;
+              esac
+              rm -f -- "$zip" "$out"
+              if ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$zip"; then
+                echo "::notice::could not download artifact $id"
+                continue
+              fi
+              unzip -p -- "$zip" "$ENV_ID.tar.zst" 2>/dev/null | head -c "$limit" > "$out"
+              rm -f -- "$zip"
+              got="$(sha256sum "$out" | cut -d ' ' -f 1)"
+              if [ "$got" = "$digest" ]; then
+                echo "Fetched packed environment $digest from artifact $id."
+                echo "fetched=$digest" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "::notice::artifact $id does not hold the expected archive; trying the next one"
+              rm -f -- "$out"
+            done
+          done
+          echo "No usable packed environment was found; setup runs."
+
+      # The only step that touches the change's code, and it does so only
+      # inside dejamo's sandbox (setup with network, then the checks). With
+      # --env-cache, dejamo uses the fetched archive only if its digest is one
+      # a trusted record names, and after a setup it ran itself it packs the
+      # result there and signs a record for it.
+      - name: Run checks
+        env:
+          SHARD: ${{ matrix.shard }}
+          ENV_ID: ${{ steps.envid.outputs.id }}
+          TOOLS: ${{ needs.plan.outputs.tools }}
+        run: |
+          set -u
+          set --
+          if [ -n "$ENV_ID" ]; then
+            set -- --env-cache "$RUNNER_TEMP/dejamo-env-cache"
+          fi
+          # dejamo echoes the end of a failed check's output. It brackets that
+          # itself; this covers everything else it prints (see the Plan step).
+          quiet="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$quiet"
+          rc=0
+          dejamo run \
+            --shard "$SHARD" \
+            --isolation ns \
+            --policy-rev "origin/$DEJAMO_POLICY_BRANCH" \
+            --store git:origin \
+            --expect-tools "$TOOLS" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            "$@" || rc=$?
+          echo "::$quiet::"
+          exit "$rc"
+
+      # Packed environment, part 3 of 3: publish an archive this job made.
+      # Only when dejamo wrote one whose digest differs from the fetched one.
+      # The path names that one file, so temporary files dejamo may have left
+      # in the directory are never uploaded. Several shards may race for the
+      # name; overwrite is off, so the losers' uploads fail, which is fine.
+      - name: Look for a new packed environment
+        id: newpack
+        if: always() && steps.envid.outputs.id != ''
+        continue-on-error: true
+        env:
+          ENV_ID: ${{ steps.envid.outputs.id }}
+          FETCHED: ${{ steps.fetch.outputs.fetched }}
+        run: |
+          f="$RUNNER_TEMP/dejamo-env-cache/$ENV_ID.tar.zst"
+          if [ ! -f "$f" ] || [ -L "$f" ]; then
+            exit 0
+          fi
+          sum="$(sha256sum "$f" | cut -d ' ' -f 1)"
+          if [ "$sum" = "$FETCHED" ]; then
+            exit 0
+          fi
+          {
+            echo "digest=$sum"
+            echo "name=dejamo-env-$ENV_ID-${sum:0:16}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish packed environment
+        if: always() && steps.newpack.outputs.name != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.newpack.outputs.name }}
+          path: ${{ runner.temp }}/dejamo-env-cache/${{ steps.envid.outputs.id }}.tar.zst
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: false
+
+  gate:
+    # Mark THIS check as required (it shows as "<caller job> / gate"). A
+    # required check is matched by name only; see "What the gate does and
+    # does not protect" in docs/github-actions.md.
+    name: gate
+    needs: [inputs, plan, run]
+    if: always()
+    # Same label and toolchain as the run job; see the note above "jobs:".
+    # When the inputs job failed there is no label; the job then starts on
+    # the default image only to fail in its first step.
+    runs-on: ${{ needs.inputs.outputs.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read # re-plan: read trees, the default branch and refs/dejamo/records
+    env:
+      PLAN_RESULT: ${{ needs.plan.result }}
+      RUN_RESULT: ${{ needs.run.result }}
+      GO_FILE: ${{ needs.inputs.outputs.go-version-file }}
+      NODE_FILE: ${{ needs.inputs.outputs.node-version-file }}
+      TOOLS: ${{ needs.plan.outputs.tools }}
+      # The gate re-plans only when the plan found something to run.
+      RECHECK: ${{ needs.plan.result == 'success' && needs.plan.outputs.misses != '0' }}
+      # Pull requests from forks get a read-only token and no ID token, so
+      # their run jobs cannot publish records.
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+    steps:
+      - name: Plan must have succeeded
+        if: needs.plan.result != 'success'
+        run: |
+          echo "::error::plan job ended with: $PLAN_RESULT"
+          exit 1
+
+      - name: Nothing needed to run
+        if: needs.plan.result == 'success' && needs.plan.outputs.misses == '0'
+        run: echo "Every task already had a trusted passing record."
+
+      - name: Check out trees only
+        if: env.RECHECK == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            /dejamo.json
+            .gitattributes
+            ${{ needs.inputs.outputs.go-pattern }}
+            ${{ needs.inputs.outputs.node-pattern }}
+          sparse-checkout-cone-mode: false
+          persist-credentials: true
+
+      - name: Fetch default branch and records
+        if: env.RECHECK == 'true'
+        run: |
+          set -eu
+          git fetch --no-tags --depth=1 origin \
+            "+refs/heads/${DEJAMO_POLICY_BRANCH}:refs/remotes/origin/${DEJAMO_POLICY_BRANCH}"
+          if git ls-remote --exit-code origin refs/dejamo/records >/dev/null; then
+            git fetch --no-tags --no-filter --depth=1 origin \
+              +refs/dejamo/records:refs/dejamo/records
+          fi
+
+      # Same as in the run job: see the comment there.
+      - name: Check version files
+        if: env.RECHECK == 'true' && (env.GO_FILE != '' || env.NODE_FILE != '')
+        run: |
+          set -eu
+          ws="$(realpath -e -- "$GITHUB_WORKSPACE")"
+          for f in "$GO_FILE" "$NODE_FILE"; do
+            [ -n "$f" ] || continue
+            p="$GITHUB_WORKSPACE/$f"
+            if [ -L "$p" ] || [ ! -f "$p" ]; then
+              echo "::error::$f must be a regular file in the repository, not a symbolic link"
+              exit 1
+            fi
+            real="$(realpath -e -- "$p")"
+            case "$real" in
+              "$ws"/*) ;;
+              *) echo "::error::$f resolves to a path outside the repository"; exit 1 ;;
+            esac
+          done
+
+      - name: Set up Go
+        if: env.RECHECK == 'true' && env.GO_FILE != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ env.GO_FILE }}
+          cache: false
+
+      - name: Set up Node.js
+        if: env.RECHECK == 'true' && env.NODE_FILE != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ env.NODE_FILE }}
+          package-manager-cache: false
+
+      - name: Allow unprivileged user namespaces
+        if: env.RECHECK == 'true'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install dejamo
+        if: env.RECHECK == 'true'
+        run: |
+          set -eu
+          case "$(uname -m)" in
+            x86_64)  arch=amd64; sum="$DEJAMO_SHA256_LINUX_AMD64" ;;
+            aarch64) arch=arm64; sum="$DEJAMO_SHA256_LINUX_ARM64" ;;
+            *) echo "::error::unsupported machine $(uname -m)"; exit 1 ;;
+          esac
+          dir="$RUNNER_TEMP/dejamo-bin"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/dejamo" \
+            "https://github.com/${DEJAMO_RELEASE_REPO}/releases/download/v${DEJAMO_VERSION}/dejamo_${DEJAMO_VERSION}_linux_${arch}"
+          echo "${sum}  $dir/dejamo" | sha256sum -c -
+          chmod 0555 "$dir/dejamo"
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Every task must now have a trusted record
+        if: env.RECHECK == 'true'
+        run: |
+          set -u
+          quiet="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$quiet" # see the Plan step
+          rc=0
+          dejamo plan \
+            --tree "$GITHUB_SHA" \
+            --policy-rev "origin/$DEJAMO_POLICY_BRANCH" \
+            --store git:origin \
+            --expect-tools "$TOOLS" \
+            --exit-code || rc=$?
+          echo "::$quiet::"
+          if [ "$rc" -eq 0 ]; then
+            exit 0
+          fi
+          # A fork pull request cannot publish records. Accept a clean run job
+          # for the pull request stage only; the merge queue and the default
+          # branch still require records.
+          if [ "$rc" -eq 3 ] && [ "$FORK_PR" = "true" ] && [ "$RUN_RESULT" = "success" ]; then
+            echo "::warning::Fork pull request: checks passed but no records could be stored. The merge queue or the default branch will run them again."
+            exit 0
+          fi
+          if [ "$rc" -ne 3 ]; then
+            # Not a verdict on the records: dejamo could not start, for
+            # example because this job has other programs than the plan.
+            echo "::error::dejamo could not check the records (exit $rc). Its own message is above."
+            exit 1
+          fi
+          echo "::error::Some tasks have no trusted passing record (run job: $RUN_RESULT)."
+          exit 1
